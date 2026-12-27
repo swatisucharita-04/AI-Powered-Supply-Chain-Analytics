@@ -1,0 +1,1073 @@
+{
+  "name": "AI-Powered Supply Chain Analytics",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "simple": false,
+        "filters": {
+          "q": "subject:\"Supply Chain Data\" has:attachment filename:csv",
+          "readStatus": "both"
+        },
+        "options": {
+          "dataPropertyAttachmentsPrefixName": "attachment_",
+          "downloadAttachments": true
+        }
+      },
+      "id": "55e9b06f-4e86-4ccd-ac3c-a671c9b70eaa",
+      "name": "Gmail Trigger - Supply Chain Data",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        224,
+        384
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "WIja3IVVmSPZIbON",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// One email can carry several attachments (attachment_0, attachment_1, ...).\n// Emit one item per CSV file; keep original filename + email message id. Non-CSV files are ignored.\nconst out = [];\nfor (const item of $input.all()) {\n  const messageId = item.json.id || item.json.messageId || 'unknown';\n  const binaries = item.binary || {};\n  for (const key of Object.keys(binaries)) {\n    const bin = binaries[key];\n    const name = bin.fileName || key;\n    const isCsv = name.toLowerCase().endsWith('.csv') || (bin.mimeType || '').toLowerCase().includes('csv');\n    if (!isCsv) continue;\n    out.push({\n      json: { message_id: messageId, subject: item.json.subject || item.json.Subject || null, filename: name, attachment_key: key },\n      binary: { data: bin },\n    });\n  }\n}\nreturn out;"
+      },
+      "id": "d05403f4-9e27-461f-8a3e-0c7c2b41c1fe",
+      "name": "Split CSV Attachments",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "headerRow": true,
+          "includeEmptyCells": true
+        }
+      },
+      "id": "8cbbf0c7-d573-410c-90d0-b91247db2af7",
+      "name": "Extract CSV Rows",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.2,
+      "position": [
+        720,
+        432
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "m1",
+              "name": "_source_filename",
+              "type": "string",
+              "value": "={{ $('Split CSV Attachments').item.json.filename }}"
+            },
+            {
+              "id": "m2",
+              "name": "_source_email_id",
+              "type": "string",
+              "value": "={{ $('Split CSV Attachments').item.json.message_id }}"
+            },
+            {
+              "id": "m3",
+              "name": "_dataset_type",
+              "type": "string",
+              "value": "={{ (Object.keys($json).length === 0 || $json.error) ? 'malformed' : (String($('Split CSV Attachments').item.json.filename).toLowerCase().startsWith('fact_aggregate') ? 'fact_aggregate' : (String($('Split CSV Attachments').item.json.filename).toLowerCase().startsWith('fact_order_line') ? 'fact_order_line' : 'unknown')) }}"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "8f4046c1-b240-4b5d-9fcd-2e811c7b1fcb",
+      "name": "Attach Source Metadata",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        944,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "or",
+          "conditions": [
+            {
+              "leftValue": "={{ $json._dataset_type }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "fact_aggregate"
+            },
+            {
+              "leftValue": "={{ $json._dataset_type }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "fact_order_line"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "719b5bc0-2a1a-4244-b7c3-2702a434c658",
+      "name": "Is Known File Type?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1168,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== CONFIGURE: column lists must match the Supabase tables exactly (no metadata columns) =====\n// Headers are normalised: lower-case, spaces -> underscores. Aliases map CSV headers to table columns.\nconst CONFIG = {\n  fact_aggregate: {\n    textFields: ['order_id'],\n    intFields: ['customer_id', 'on_time', 'in_full', 'otif'],\n    flagFields: ['on_time', 'in_full', 'otif'],\n    dateFields: ['order_placement_date'],\n    columns: ['order_id', 'customer_id', 'order_placement_date', 'on_time', 'in_full', 'otif'],\n  },\n  fact_order_line: {\n    textFields: ['order_id'],\n    intFields: ['customer_id', 'product_id', 'order_qty', 'delivery_qty', 'in_full', 'on_time', 'otif'],\n    flagFields: ['in_full', 'on_time', 'otif'],\n    dateFields: ['order_placement_date', 'agreed_delivery_date', 'actual_delivery_date'],\n    columns: ['order_id', 'order_placement_date', 'customer_id', 'product_id', 'order_qty', 'agreed_delivery_date', 'actual_delivery_date', 'delivery_qty', 'in_full', 'on_time', 'otif'],\n  },\n};\nconst ALIASES = { on_time_in_full: 'otif', ontimeinfull: 'otif' };\n// Source dates are DD-MM-YYYY (YYYY-MM-DD is also accepted). Output is always YYYY-MM-DD.\n// ========================================================================\nconst WS = [9, 10, 13, 160, 65279].map((c) => String.fromCharCode(c));\nconst clean = (v) => {\n  if (v === null || v === undefined) return '';\n  let s = String(v);\n  WS.forEach((w) => { s = s.split(w).join(' '); });\n  return s.split(' ').filter(Boolean).join(' ');\n};\nconst normKey = (k) => {\n  const n = clean(k).toLowerCase().split(' ').join('_');\n  return ALIASES[n] || n;\n};\nconst isDigits = (s) => s !== '' && s.split('').every((c) => '0123456789'.includes(c));\nconst parseDate = (v) => {\n  let s = clean(v);\n  if (s === '') return { value: null, error: false };\n  s = s.split('T')[0].split(' ')[0].split('/').join('-').split('.').join('-');\n  const p = s.split('-');\n  const bad = { value: null, error: true };\n  if (p.length !== 3 || !p.every(isDigits)) return bad;\n  let y; let m; let d;\n  if (p[0].length === 4) { y = Number(p[0]); m = Number(p[1]); d = Number(p[2]); }\n  else if (p[2].length === 4) { d = Number(p[0]); m = Number(p[1]); y = Number(p[2]); }\n  else return bad;\n  const dt = new Date(Date.UTC(y, m - 1, d));\n  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return bad;\n  return { value: dt.toISOString().slice(0, 10), error: false };\n};\nconst parseInteger = (v) => {\n  if (typeof v === 'number') return Number.isInteger(v) ? { value: v, error: false } : { value: null, error: true };\n  const s = clean(v).split(',').join('');\n  if (s === '') return { value: null, error: false };\n  const n = Number(s);\n  if (isNaN(n) || !Number.isInteger(n)) return { value: null, error: true };\n  return { value: n, error: false };\n};\nconst rowCounters = {};\nconst out = [];\nfor (const item of $input.all()) {\n  const raw = item.json;\n  const datasetType = raw._dataset_type;\n  const cfg = CONFIG[datasetType];\n  const filename = raw._source_filename || null;\n  const emailId = raw._source_email_id || null;\n  rowCounters[filename] = (rowCounters[filename] || 0) + 1;\n  const rawRow = {};\n  const src = {};\n  for (const k of Object.keys(raw)) {\n    if (k.startsWith('_')) continue;\n    rawRow[k] = raw[k];\n    src[normKey(k)] = typeof raw[k] === 'string' ? clean(raw[k]) : raw[k];\n  }\n  const errors = [];\n  const rec = {};\n  for (const c of cfg.columns) rec[c] = src[c] === undefined ? null : src[c];\n  // text ids: trim, remove inner spaces, upper-case\n  for (const f of cfg.textFields) {\n    rec[f] = (rec[f] === null || rec[f] === '') ? null : String(rec[f]).split(' ').join('').toUpperCase();\n  }\n  // integer fields (ids, quantities, flags)\n  for (const f of cfg.intFields) {\n    const r = parseInteger(rec[f]);\n    if (r.error) errors.push('Not a whole number in ' + f + ': \"' + rec[f] + '\"');\n    rec[f] = r.value;\n  }\n  // flags must be 0 or 1\n  for (const f of cfg.flagFields) {\n    if (rec[f] !== null && rec[f] !== 0 && rec[f] !== 1) errors.push('Flag ' + f + ' must be 0 or 1, got ' + rec[f]);\n  }\n  // dates -> YYYY-MM-DD\n  for (const f of cfg.dateFields) {\n    const orig = rec[f];\n    const r = parseDate(orig);\n    if (r.error) errors.push('Invalid date in ' + f + ': \"' + orig + '\" (expected DD-MM-YYYY)');\n    rec[f] = r.value;\n  }\n  out.push({ json: { dataset_type: datasetType, source_filename: filename, source_email_id: emailId, row_number: rowCounters[filename], parse_errors: errors, raw_row: rawRow, record: rec } });\n}\nreturn out;\n"
+      },
+      "id": "1f10dbdb-e20b-4436-aa23-5123a3cceef0",
+      "name": "Clean Records",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1024,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== CONFIGURE: mandatory (NOT NULL) columns, non-negative columns and the primary key per table =====\nconst CHECK_OTIF_CONSISTENCY = true; // reject rows where otif is not (on_time AND in_full)\nconst RULES = {\n  fact_aggregate: {\n    mandatory: ['order_id', 'customer_id', 'order_placement_date'],\n    nonNegative: ['customer_id'],\n    uniqueKey: ['order_id'],\n  },\n  fact_order_line: {\n    mandatory: ['order_id', 'order_placement_date', 'customer_id', 'product_id'],\n    nonNegative: ['customer_id', 'product_id', 'order_qty', 'delivery_qty'],\n    uniqueKey: ['order_id', 'product_id'],\n  },\n};\n// ================================================================================================\nconst seen = {};\nconst out = [];\nfor (const item of $input.all()) {\n  const j = item.json;\n  const rule = RULES[j.dataset_type];\n  const rec = j.record;\n  const errors = [].concat(j.parse_errors || []);\n  for (const f of rule.mandatory) {\n    if (rec[f] === undefined || rec[f] === null || rec[f] === '') errors.push('Missing mandatory field: ' + f);\n  }\n  for (const f of rule.nonNegative) {\n    if (typeof rec[f] === 'number' && rec[f] < 0) errors.push('Negative value not allowed in ' + f + ': ' + rec[f]);\n  }\n  if (CHECK_OTIF_CONSISTENCY && rec.on_time !== null && rec.in_full !== null && rec.otif !== null) {\n    const expected = (rec.on_time === 1 && rec.in_full === 1) ? 1 : 0;\n    if (rec.otif !== expected) errors.push('otif (' + rec.otif + ') does not match on_time (' + rec.on_time + ') and in_full (' + rec.in_full + ')');\n  }\n  const keyParts = rule.uniqueKey.map((k) => rec[k]);\n  if (keyParts.every((p) => p !== undefined && p !== null && p !== '')) {\n    const key = j.dataset_type + '|' + j.source_filename + '|' + keyParts.join('|');\n    if (seen[key] !== undefined) errors.push('Duplicate record in file (same ' + rule.uniqueKey.join('+') + ' as row ' + seen[key] + ')');\n    else seen[key] = j.row_number;\n  }\n  out.push({ json: Object.assign({}, j, { is_valid: errors.length === 0, validation_errors: errors }) });\n}\nreturn out;\n"
+      },
+      "id": "aaab9e16-2b62-4fff-9d23-0d9c206f6102",
+      "name": "Validate Records",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.is_valid }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b6278350-8ec6-45db-9109-5a178f38d203",
+      "name": "Is Record Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1504,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.dataset_type }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "fact_aggregate"
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "fact_aggregate"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.dataset_type }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "fact_order_line"
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "fact_order_line"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b8aa5488-97c1-4c92-bcab-e62ffd0507c9",
+      "name": "Route Valid Records By Dataset",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        1728,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "fact_aggregate"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "order_id": "={{ $json.record.order_id }}",
+            "customer_id": "={{ $json.record.customer_id }}",
+            "order_placement_date": "={{ $json.record.order_placement_date }}",
+            "on_time": "={{ $json.record.on_time }}",
+            "in_full": "={{ $json.record.in_full }}",
+            "otif": "={{ $json.record.otif }}"
+          },
+          "matchingColumns": [
+            "order_id"
+          ],
+          "schema": [
+            {
+              "id": "order_id",
+              "displayName": "order_id",
+              "required": true,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "customer_id",
+              "displayName": "customer_id",
+              "required": true,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "order_placement_date",
+              "displayName": "order_placement_date",
+              "required": true,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "on_time",
+              "displayName": "on_time",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "in_full",
+              "displayName": "in_full",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "otif",
+              "displayName": "otif",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ]
+        },
+        "options": {
+          "queryBatching": "independently"
+        }
+      },
+      "id": "929a1c29-1cc1-466c-81e1-1e881dd7776a",
+      "name": "Upsert fact_aggregate",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        2224,
+        128
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7h5sanuSISArbP0k",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "fact_order_line"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "order_id": "={{ $json.record.order_id }}",
+            "order_placement_date": "={{ $json.record.order_placement_date }}",
+            "customer_id": "={{ $json.record.customer_id }}",
+            "product_id": "={{ $json.record.product_id }}",
+            "order_qty": "={{ $json.record.order_qty }}",
+            "agreed_delivery_date": "={{ $json.record.agreed_delivery_date }}",
+            "actual_delivery_date": "={{ $json.record.actual_delivery_date }}",
+            "delivery_qty": "={{ $json.record.delivery_qty }}",
+            "in_full": "={{ $json.record.in_full }}",
+            "on_time": "={{ $json.record.on_time }}",
+            "otif": "={{ $json.record.otif }}"
+          },
+          "matchingColumns": [
+            "order_id",
+            "product_id"
+          ],
+          "schema": [
+            {
+              "id": "order_id",
+              "displayName": "order_id",
+              "required": true,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "order_placement_date",
+              "displayName": "order_placement_date",
+              "required": true,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "customer_id",
+              "displayName": "customer_id",
+              "required": true,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "product_id",
+              "displayName": "product_id",
+              "required": true,
+              "defaultMatch": true,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "order_qty",
+              "displayName": "order_qty",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "agreed_delivery_date",
+              "displayName": "agreed_delivery_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "actual_delivery_date",
+              "displayName": "actual_delivery_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "delivery_qty",
+              "displayName": "delivery_qty",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "in_full",
+              "displayName": "in_full",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "on_time",
+              "displayName": "on_time",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "otif",
+              "displayName": "otif",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ]
+        },
+        "options": {
+          "queryBatching": "independently"
+        }
+      },
+      "id": "7ff4f52a-4c50-4bd4-9ecc-442b08639970",
+      "name": "Upsert fact_order_line",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        2224,
+        896
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7h5sanuSISArbP0k",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "r1",
+              "name": "dataset_type",
+              "type": "string",
+              "value": "={{ $json.dataset_type }}"
+            },
+            {
+              "id": "r2",
+              "name": "source_filename",
+              "type": "string",
+              "value": "={{ $json.source_filename }}"
+            },
+            {
+              "id": "r3",
+              "name": "source_email_id",
+              "type": "string",
+              "value": "={{ $json.source_email_id }}"
+            },
+            {
+              "id": "r4",
+              "name": "row_number",
+              "type": "number",
+              "value": "={{ $json.row_number }}"
+            },
+            {
+              "id": "r5",
+              "name": "validation_errors",
+              "type": "string",
+              "value": "={{ $json.validation_errors.join('; ') }}"
+            },
+            {
+              "id": "r6",
+              "name": "rejected_record",
+              "type": "string",
+              "value": "={{ JSON.stringify($json.raw_row) }}"
+            },
+            {
+              "id": "r7",
+              "name": "rejected_at",
+              "type": "string",
+              "value": "={{ $now.toISO() }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "42d6e618-d91c-44f4-86dd-99a7e39cb2d2",
+      "name": "Format Rejected Records",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        2000,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "<__PLACEHOLDER_VALUE__Rejected-records table you create (e.g. etl_rejected_records)__>"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": null
+        },
+        "options": {}
+      },
+      "id": "6b372e64-cded-48b9-b844-56d52d807b96",
+      "name": "Store Rejected Records (optional)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        2224,
+        512
+      ],
+      "disabled": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f1",
+              "name": "status",
+              "type": "string",
+              "value": "file_rejected"
+            },
+            {
+              "id": "f2",
+              "name": "source_filename",
+              "type": "string",
+              "value": "={{ $json._source_filename }}"
+            },
+            {
+              "id": "f3",
+              "name": "source_email_id",
+              "type": "string",
+              "value": "={{ $json._source_email_id }}"
+            },
+            {
+              "id": "f4",
+              "name": "reason",
+              "type": "string",
+              "value": "={{ $json._dataset_type === 'malformed' ? 'Malformed or empty CSV: ' + (typeof $json.error === 'string' ? $json.error : ($json.error && $json.error.message) || 'no rows could be parsed') : 'Unknown file type (expected a filename starting with fact_aggregate or fact_order_line)' }}"
+            },
+            {
+              "id": "f5",
+              "name": "logged_at",
+              "type": "string",
+              "value": "={{ $now.toISO() }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f114316d-5a96-4a9f-a3bd-b2af8de51b3b",
+      "name": "Log File Issue",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        2112,
+        576
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "d4e683ad-1434-4a11-9454-9af32788fb05",
+      "name": "Manual Test Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Builds a fake \"email\" with sample CSV attachments so the pipeline can be tested without Gmail.\n// NOTE: only TESTORD0001 is valid in each file. Running this WRITES those 2 rows to the real tables.\nconst LF = String.fromCharCode(10);\nconst C = '789101';\nconst P = '25891101';\nconst aggCsv = [\n  'order_id,customer_id,order_placement_date,on_time,in_full,otif',\n  'TESTORD0001,' + C + ',17-05-2025,1,1,1',\n  'TESTORD0001,' + C + ',17-05-2025,1,1,1',\n  'TESTORD0002,' + C + ',31-02-2025,1,1,1',\n  'TESTORD0003,,17-05-2025,1,1,1',\n  'TESTORD0004,' + C + ',17-05-2025,2,1,1',\n  'TESTORD0005,abc,17-05-2025,1,1,1',\n  'TESTORD0006,' + C + ',17-05-2025,1,0,1'\n].join(LF);\nconst lineCsv = [\n  'order_id,order_placement_date,customer_id,product_id,order_qty,agreed_delivery_date,actual_delivery_date,delivery_qty,In Full,On Time,On Time In Full',\n  'TESTORD0001,17-05-2025,' + C + ',' + P + ',100,01-06-2025,01-06-2025,100,1,1,1',\n  'TESTORD0001,17-05-2025,' + C + ',' + P + ',100,01-06-2025,01-06-2025,100,1,1,1',\n  'TESTORD0002,17-05-2025,' + C + ',' + P + ',-5,01-06-2025,01-06-2025,0,0,1,0',\n  'TESTORD0003,17-05-2025,' + C + ',,10,01-06-2025,01-06-2025,10,1,1,1',\n  'TESTORD0004,13-13-2025,' + C + ',' + P + ',10,01-06-2025,01-06-2025,10,1,1,1'\n].join(LF);\nconst unknownCsv = ['col_a,col_b', '1,2'].join(LF);\nconst malformedCsv = ['order_id,product_id', '\"TESTORD9,1', 'TESTORD9,\"PROD\"extra\"'].join(LF);\nconst files = [\n  ['fact_aggregate_india_test.csv', aggCsv],\n  ['fact_order_line_india_test.csv', lineCsv],\n  ['inventory_snapshot_test.csv', unknownCsv],\n  ['fact_order_line_malformed_test.csv', malformedCsv],\n  ['notes.txt', 'Not a CSV - must be ignored']\n];\nconst binary = {};\nlet i = 0;\nfor (const f of files) {\n  binary['attachment_' + i] = await this.helpers.prepareBinaryData(Buffer.from(f[1], 'utf8'), f[0], f[0].endsWith('.csv') ? 'text/csv' : 'text/plain');\n  i++;\n}\nreturn [{ json: { id: 'TEST-MESSAGE-001', subject: 'Supply Chain Data (manual test)' }, binary }];"
+      },
+      "id": "0989a3ce-c891-44ec-a0fc-f4ef365ac0fa",
+      "name": "Generate Sample CSV Attachments",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "numberInputs": 4
+      },
+      "id": "dc591666-cbd0-4109-a232-3a2b52ff8b7a",
+      "name": "Collect All Outcomes",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.3,
+      "position": [
+        2480,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Builds ONE processing summary per execution from the outcomes of every branch.\nconst safe = (name) => { try { return $(name).all(); } catch (e) { return []; } };\nconst hasErr = (i) => i.json && i.json.error;\nconst errText = (i) => (typeof i.json.error === 'string' ? i.json.error : (i.json.error && i.json.error.message) || 'unknown database error');\nconst files = safe('Split CSV Attachments').map((i) => ({ filename: i.json.filename, email_id: i.json.message_id }));\nconst validated = safe('Validate Records');\nconst valid = validated.filter((i) => i.json.is_valid === true);\nconst rejected = validated.filter((i) => i.json.is_valid !== true);\nconst ord = safe('Upsert fact_aggregate');\nconst lin = safe('Upsert fact_order_line');\nconst ordOk = ord.filter((i) => !hasErr(i)).length;\nconst linOk = lin.filter((i) => !hasErr(i)).length;\nconst dbFailed = ord.filter(hasErr).concat(lin.filter(hasErr));\nconst fileIssues = safe('Log File Issue').map((i) => i.json);\nconst upserted = ordOk + linOk;\nconst unaccounted = Math.max(0, valid.length - upserted - dbFailed.length);\nconst status = (dbFailed.length > 0 || unaccounted > 0) ? 'FAILED_WITH_ERRORS' : ((rejected.length > 0 || fileIssues.length > 0) ? 'COMPLETED_WITH_REJECTIONS' : 'SUCCESS');\nconst LF = String.fromCharCode(10);\nconst lines = [\n  'Supply chain ETL - ' + status,\n  'Execution: ' + $execution.id + ' (' + $execution.mode + ')',\n  'Files received: ' + files.length + (files.length ? ' (' + files.map((f) => f.filename).join(', ') + ')' : ''),\n  'Records processed: ' + validated.length,\n  'Records valid: ' + valid.length,\n  'Records upserted (inserted or updated): ' + upserted + '  [orders: ' + ordOk + ', lines: ' + linOk + ']',\n  'Records rejected (validation): ' + rejected.length,\n  'Records failed at database: ' + dbFailed.length,\n  'Files rejected (unknown type / malformed): ' + fileIssues.length,\n  'Unaccounted valid records: ' + unaccounted,\n];\nif (fileIssues.length) lines.push('File issues: ' + fileIssues.map((f) => f.source_filename + ' - ' + f.reason).join(' | '));\nif (dbFailed.length) lines.push('Database errors: ' + dbFailed.map(errText).filter((v, i, a) => a.indexOf(v) === i).join(' | '));\nreturn [{ json: {\n  workflow: $workflow.name,\n  execution_id: $execution.id,\n  execution_mode: $execution.mode,\n  run_status: status,\n  summary_at: new Date().toISOString(),\n  files,\n  records_processed: validated.length,\n  records_valid: valid.length,\n  records_upserted: upserted,\n  orders_upserted: ordOk,\n  order_lines_upserted: linOk,\n  records_inserted: null,\n  records_updated: null,\n  records_rejected: rejected.length,\n  records_failed_at_database: dbFailed.length,\n  files_rejected: fileIssues.length,\n  unaccounted_valid_records: unaccounted,\n  file_issues: fileIssues,\n  summary_text: lines.join(LF),\n} }];"
+      },
+      "id": "1dc71b0c-b804-4961-b415-a1032cbe8dcd",
+      "name": "Build Processing Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2752,
+        512
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "<__PLACEHOLDER_VALUE__Processing-log table you create (e.g. etl_processing_log)__>"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": null
+        },
+        "options": {}
+      },
+      "id": "e7f90a23-4235-4080-8216-72cc87200e00",
+      "name": "Store Processing Log (optional)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        2976,
+        416
+      ],
+      "disabled": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "sendTo": "<__PLACEHOLDER_VALUE__Recipient email address for the processing summary__>",
+        "subject": "={{ \"[Supply Chain ETL] \" + $json.run_status + \" - execution \" + $json.execution_id }}",
+        "emailType": "text",
+        "message": "={{ $json.summary_text }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "7df88859-e124-44ee-92c3-6958e795aaaf",
+      "name": "Send Summary Email (disabled until approved)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.3,
+      "position": [
+        2976,
+        608
+      ],
+      "webhookId": "5d415bd2-8484-44c1-b606-15063429ea72",
+      "disabled": true
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Gmail Trigger - Supply Chain Data": {
+      "main": [
+        [
+          {
+            "node": "Split CSV Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split CSV Attachments": {
+      "main": [
+        [
+          {
+            "node": "Extract CSV Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract CSV Rows": {
+      "main": [
+        [
+          {
+            "node": "Attach Source Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Source Metadata": {
+      "main": [
+        [
+          {
+            "node": "Is Known File Type?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Known File Type?": {
+      "main": [
+        [
+          {
+            "node": "Clean Records",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log File Issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean Records": {
+      "main": [
+        [
+          {
+            "node": "Validate Records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Records": {
+      "main": [
+        [
+          {
+            "node": "Is Record Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Record Valid?": {
+      "main": [
+        [
+          {
+            "node": "Route Valid Records By Dataset",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Rejected Records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Valid Records By Dataset": {
+      "main": [
+        [
+          {
+            "node": "Upsert fact_aggregate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upsert fact_order_line",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert fact_aggregate": {
+      "main": [
+        [
+          {
+            "node": "Collect All Outcomes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert fact_order_line": {
+      "main": [
+        [
+          {
+            "node": "Collect All Outcomes",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Format Rejected Records": {
+      "main": [
+        [
+          {
+            "node": "Store Rejected Records (optional)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Rejected Records (optional)": {
+      "main": [
+        [
+          {
+            "node": "Collect All Outcomes",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Log File Issue": {
+      "main": [
+        [
+          {
+            "node": "Collect All Outcomes",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Manual Test Trigger": {
+      "main": [
+        [
+          {
+            "node": "Generate Sample CSV Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Sample CSV Attachments": {
+      "main": [
+        [
+          {
+            "node": "Split CSV Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect All Outcomes": {
+      "main": [
+        [
+          {
+            "node": "Build Processing Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Processing Summary": {
+      "main": [
+        [
+          {
+            "node": "Store Processing Log (optional)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send Summary Email (disabled until approved)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "b80c0555-594c-4e94-9621-d399509bf9e9",
+  "meta": {
+    "instanceId": "667b7ce857d79d38455533c5afc549ddd9c86e7ec380dcdc82360b8511ef69bf"
+  },
+  "nodeGroups": [
+    {
+      "id": "1e957039-1c1c-48bf-a656-f39e06ebd5b9",
+      "name": "Ingest and route files",
+      "nodeIds": [
+        "d05403f4-9e27-461f-8a3e-0c7c2b41c1fe",
+        "8cbbf0c7-d573-410c-90d0-b91247db2af7",
+        "8f4046c1-b240-4b5d-9fcd-2e811c7b1fcb",
+        "719b5bc0-2a1a-4244-b7c3-2702a434c658"
+      ],
+      "description": "Takes each CSV attachment from the email, parses its rows and checks its filename prefix"
+    },
+    {
+      "id": "125f8ee8-d9ae-40f1-bf01-bff42b4ae21f",
+      "name": "Clean and validate rows",
+      "nodeIds": [
+        "1f10dbdb-e20b-4436-aa23-5123a3cceef0",
+        "aaab9e16-2b62-4fff-9d23-0d9c206f6102"
+      ],
+      "description": "Standardises every row, then flags missing, invalid, negative or duplicate records"
+    },
+    {
+      "id": "6f8bb41b-bc83-499b-9c78-0f686afbaf7f",
+      "name": "Preserve rejected rows",
+      "nodeIds": [
+        "42d6e618-d91c-44f4-86dd-99a7e39cb2d2",
+        "6b372e64-cded-48b9-b844-56d52d807b96"
+      ],
+      "description": "Keeps each invalid row with its error reasons so nothing is silently lost"
+    },
+    {
+      "id": "84749680-4d49-4b9c-a093-278cc5e83f10",
+      "name": "Load orders",
+      "nodeIds": [
+        "929a1c29-1cc1-466c-81e1-1e881dd7776a"
+      ],
+      "description": "Upserts valid aggregate rows into public.fact_aggregate, matching on order_id"
+    },
+    {
+      "id": "f703eb1c-b3b4-40a1-b0d7-6536048de427",
+      "name": "Load order lines",
+      "nodeIds": [
+        "7ff4f52a-4c50-4bd4-9ecc-442b08639970"
+      ],
+      "description": "Upserts valid line rows into public.fact_order_line, matching on order_id and product_id"
+    },
+    {
+      "id": "1b7eb8d5-7b46-4e13-9b00-9b782ed34141",
+      "name": "Report the run",
+      "nodeIds": [
+        "1dc71b0c-b804-4961-b415-a1032cbe8dcd",
+        "e7f90a23-4235-4080-8216-72cc87200e00",
+        "7df88859-e124-44ee-92c3-6958e795aaaf"
+      ],
+      "description": "Builds one processing summary per run; log storage and email stay disabled"
+    }
+  ],
+  "id": "qWyoe2uKxzwlcJ7M",
+  "tags": []
+}
